@@ -14,13 +14,17 @@ importar_exp_sum <- lapply(isolar_exp_sum, read.csv, header = FALSE, col.names =
 
 #Funcoes
 
-##Para ter o dado do ID
+# Para poder fazer subsets de linhas e colunas (necessário ter uma função para usar com arg em lapply/sapply)
+index_lapply_sapply <- function(...) {
+  ...[]
+} 
+#Para padronizar ids
 extract_standardized_id <- function(ids) {
   standardized_ids <- character()
   
   for (i in seq_along(ids)) {
     id <- ids[i]
-    id_number <- sub('.?(\\d{5}).', '\\1', id, perl = TRUE)
+    id_number <- sub('.*?(\\d{5}).*', '\\1', id, perl = TRUE)
     
     if (grepl("(?i)\\d{5}$", id)) {
       if (grepl("(?i)^[wW][12]", id)) {
@@ -33,7 +37,7 @@ extract_standardized_id <- function(ids) {
       id_number <- paste0(id_number, "_", tolower(sub("^[wW]([12]).*", "\\1", id, perl = TRUE)))
       standardized_ids <- c(standardized_ids, id_number)
     } else if (grepl("(?i)([wW][12])", id)) {
-      id_number <- paste0(id_number, "_", tolower(sub(".?([wW][12]).", "\\1", id, perl = TRUE)))
+      id_number <- paste0(id_number, "_", tolower(sub(".*?([wW][12]).*", "\\1", id, perl = TRUE)))
       standardized_ids <- c(standardized_ids, id_number)
     } else {
       warning(paste("Sample at position", i, "(", id, ") does not match the expected format. It has not been outputted."))
@@ -42,10 +46,6 @@ extract_standardized_id <- function(ids) {
   
   return(standardized_ids)
 }
-
-index_lapply_sapply <- function(...) {
-  ...[]
-} 
 
 isolar_bins <- function(df) {
   inicio <- which(df[, 1] == "Bin centre (nm)")[1] + 1
