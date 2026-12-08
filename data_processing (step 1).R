@@ -7,6 +7,7 @@ library(broom)
 #Definir pasta de trabalho 
 setwd("C:/Users/lirie/belle/dados_raw")
 save_dir <- ("C:/Users/lirie/belle/")
+arquivo_medicados <- "bhrc_treatment_subjectid_filtrada_wave_medication.csv" # tabela com a coluna subjectid dos indivíduos medicados (versão no_med)
 
 #Trazer tabelas de interesse para o R
 isolar_exp_sum <- list.files(pattern="*ExperimentSummary.csv") 
@@ -64,6 +65,25 @@ processar_exp <- function(df, corte) {
   pequenas <- sum(concentracoes[diametros <= corte], na.rm = TRUE)
   grandes  <- sum(concentracoes[diametros > corte], na.rm = TRUE)
   return(c(pequenas = pequenas, grandes = grandes))
+}
+
+# Remoção de outliers (|z| <= 3), usada na análise principal e nas versões dil_1_100 e no_med.
+# Devolve os 3 datasets finais: EV pequena, P90 e P95.
+remover_outliers <- function(df) {
+  df$zscore_mode <- scale(df$tamanho_mode_average)
+  df$zscore_porcentagem <- scale(df$EV_pequenas_porcentagem)
+  df$zscore_concentracao <- scale(df$concentracao_real)
+  df$zscore_p90 <- scale(df$p90_porcentagem)
+  df$zscore_p95 <- scale(df$p95_porcentagem)
+  sem_outliers_mode <- df[df$zscore_mode >= -3.0 & df$zscore_mode <= 3.0, ]
+  sem_outliers_porcentagem <- df[df$zscore_porcentagem >= -3.0 & df$zscore_porcentagem <= 3.0, ]
+  sem_outliers_concentracao <- df[df$zscore_concentracao >= -3.0 & df$zscore_concentracao <= 3.0, ]
+  sem_outliers_p90 <- df[df$zscore_p90 >= -3.0 & df$zscore_p90 <= 3.0, ]
+  sem_outliers_p95 <- df[df$zscore_p95 >= -3.0 & df$zscore_p95 <= 3.0, ]
+  sem_outliers_mode_concentracao <- semi_join(sem_outliers_mode, sem_outliers_concentracao, by = "id_sample")
+  list(ev_pequena = semi_join(sem_outliers_mode_concentracao, sem_outliers_porcentagem, by = "id_sample"),
+       p90 = semi_join(sem_outliers_mode_concentracao, sem_outliers_p90, by = "id_sample"),
+       p95 = semi_join(sem_outliers_mode_concentracao, sem_outliers_p95, by = "id_sample"))
 }
 #Extrair dados de interesse de ExpSum
 ##Para ter o dado do ID
@@ -199,8 +219,8 @@ nanosight_plus_sampleinfo <- nanosight_plus_sampleinfo %>%
     dep_t1 = first(dcmadep[wave == "t1"], default = NA),
     dep_t2 = first(dcmadep[wave == "t2"], default = NA),
     grupo_analise_dep = case_when(
-      is.na(dep_t1) | is.na(dep_t2) ~ "None",
       Trajetoria == "Control" ~ "Control",
+      is.na(dep_t1) | is.na(dep_t2) ~ "None",
       dep_t1 == "F" & dep_t2 == "T" ~ "Incident",
       dep_t1 == "T" & dep_t2 == "T" ~ "Persistent",
       dep_t1 == "T" & dep_t2 == "F" ~ "Remitted",
@@ -208,8 +228,8 @@ nanosight_plus_sampleinfo <- nanosight_plus_sampleinfo %>%
     gena_t1 = first(dcgena[wave == "t1"], default = NA),
     gena_t2 = first(dcgena[wave == "t2"], default = NA),
     grupo_analise_gena = case_when(
-      is.na(gena_t1) | is.na(gena_t2) ~ "None",
       Trajetoria == "Control" ~ "Control",
+      is.na(gena_t1) | is.na(gena_t2) ~ "None",
       gena_t1 == "F" & gena_t2 == "T" ~ "Incident",
       gena_t1 == "T" & gena_t2 == "T" ~ "Persistent",
       gena_t1 == "T" & gena_t2 == "F" ~ "Remitted",
@@ -217,15 +237,15 @@ nanosight_plus_sampleinfo <- nanosight_plus_sampleinfo %>%
     anyhk_t1 = first(dcanyhk[wave == "t1"], default = NA),
     anyhk_t2 = first(dcanyhk[wave == "t2"], default = NA),
     grupo_analise_anyhk = case_when(
-      is.na(anyhk_t1) | is.na(anyhk_t2) ~ "None",
       Trajetoria == "Control" ~ "Control",
+      is.na(anyhk_t1) | is.na(anyhk_t2) ~ "None",
       anyhk_t1 == "F" & anyhk_t2 == "T" ~ "Incident",
       anyhk_t1 == "T" & anyhk_t2 == "T" ~ "Persistent",
       anyhk_t1 == "T" & anyhk_t2 == "F" ~ "Remitted",
       TRUE ~ NA_character_)
-    ) %>% ungroup()
-  
-  
+  ) %>% ungroup()
+
+
 write.csv(nanosight_plus_sampleinfo, paste0(save_dir, "nanosight_plus_sampleinfo_all.csv"), row.names = FALSE)
 
 transtorno_traj <- list(
@@ -238,140 +258,141 @@ transtorno_traj <- list(
 )
 
 tabela_decisao_modelagem <- data.frame()
+medicados <- read.csv(arquivo_medicados, header = T) # usada na versão no_med
 
 for (transtornos in transtorno_traj) {
-
-transtorno <- transtornos$transtorno
-coluna_trajetoria <- transtornos$coluna_trajetoria
-
-nanosight_plus_sampleinfo$coluna_traj <- nanosight_plus_sampleinfo[[coluna_trajetoria]]
-
-nanosight_plus_sampleinfo_transt <- subset(nanosight_plus_sampleinfo, !is.na(coluna_traj)) 
-nanosight_plus_sampleinfo_transt <- subset(nanosight_plus_sampleinfo_transt, coluna_traj != "None") 
-
-if(transtorno == "adhd_inc_control" || transtorno == "anx_inc_control") {
-nanosight_plus_sampleinfo_transt <- subset(nanosight_plus_sampleinfo_transt, coluna_traj %in% c("Control","Incident")) 
   
-} else if (transtorno == "adhd_inc_control_remit" || transtorno == "anx_inc_control_remit") {
-  nanosight_plus_sampleinfo_transt <- subset(nanosight_plus_sampleinfo_transt, coluna_traj != "Persistent") 
-}
-
-
-#Retirando outliers
-nanosight_plus_sampleinfo_transt$zscore_mode <- scale(nanosight_plus_sampleinfo_transt$tamanho_mode_average)
-nanosight_plus_sampleinfo_transt$zscore_porcentagem <- scale(nanosight_plus_sampleinfo_transt$EV_pequenas_porcentagem)
-nanosight_plus_sampleinfo_transt$zscore_concentracao <- scale(nanosight_plus_sampleinfo_transt$concentracao_real)
-nanosight_plus_sampleinfo_transt$zscore_p90 <- scale(nanosight_plus_sampleinfo_transt$p90_porcentagem)
-nanosight_plus_sampleinfo_transt$zscore_p95 <- scale(nanosight_plus_sampleinfo_transt$p95_porcentagem)
-
-
-nanosight_plus_sampleinfo_sem_outliers_mode <- nanosight_plus_sampleinfo_transt[nanosight_plus_sampleinfo_transt$zscore_mode >= -3.0 & nanosight_plus_sampleinfo_transt$zscore_mode <= 3.0, ]
-nanosight_plus_sampleinfo_sem_outliers_porcentagem <- nanosight_plus_sampleinfo_transt[nanosight_plus_sampleinfo_transt$zscore_porcentagem >= -3.0 & nanosight_plus_sampleinfo_transt$zscore_porcentagem <= 3.0, ]
-nanosight_plus_sampleinfo_sem_outliers_concentracao <- nanosight_plus_sampleinfo_transt[nanosight_plus_sampleinfo_transt$zscore_concentracao >= -3.0 & nanosight_plus_sampleinfo_transt$zscore_concentracao <= 3.0, ]
-nanosight_plus_sampleinfo_sem_outliers_p90 <- nanosight_plus_sampleinfo_transt[nanosight_plus_sampleinfo_transt$zscore_p90 >= -3.0 & nanosight_plus_sampleinfo_transt$zscore_p90 <= 3.0, ]
-nanosight_plus_sampleinfo_sem_outliers_p95 <- nanosight_plus_sampleinfo_transt[nanosight_plus_sampleinfo_transt$zscore_p95 >= -3.0 & nanosight_plus_sampleinfo_transt$zscore_p95 <= 3.0, ]
-
-
-nanosight_plus_sampleinfo_sem_outliers_mode_concentracao <- semi_join(nanosight_plus_sampleinfo_sem_outliers_mode, nanosight_plus_sampleinfo_sem_outliers_concentracao, by = "id_sample")
-
-nanosight_intersect_ev_pequena <- semi_join(nanosight_plus_sampleinfo_sem_outliers_mode_concentracao, nanosight_plus_sampleinfo_sem_outliers_porcentagem, by = ("id_sample"))
-nanosight_intersect_p90 <-  semi_join(nanosight_plus_sampleinfo_sem_outliers_mode_concentracao, nanosight_plus_sampleinfo_sem_outliers_p90, by = ("id_sample"))
-nanosight_intersect_p95 <-  semi_join(nanosight_plus_sampleinfo_sem_outliers_mode_concentracao, nanosight_plus_sampleinfo_sem_outliers_p95, by = ("id_sample"))
-
-write.csv(nanosight_intersect_ev_pequena, paste0(save_dir, "nanosight_intersect_ev_pequena_", transtorno, ".csv"), row.names = FALSE, quote = FALSE)
-write.csv(nanosight_intersect_p90, paste0(save_dir, "nanosight_intersect_p90_", transtorno, ".csv"), row.names = FALSE, quote = FALSE)
-write.csv(nanosight_intersect_p95, paste0(save_dir, "nanosight_intersect_p95_", transtorno, ".csv"), row.names = FALSE, quote = FALSE)
-
-# --- Definir quais modelos serao rodados e quais sao redundantes ---
-# 1. Coleta as IDs de cada grupo
-ids_90  <- nanosight_intersect_p90$id_sample
-ids_95  <- nanosight_intersect_p95$id_sample
-ids_peq <- nanosight_intersect_ev_pequena$id_sample
-
-# 2. Une todas as IDs únicas que aparecem em qualquer um dos 3 arquivos
-todos_ids_do_transtorno <- unique(c(ids_90, ids_95, ids_peq))
-
-# 3. Identifica quem NÃO está presente nos três simultaneamente
-ids_conflito <- todos_ids_do_transtorno[!(todos_ids_do_transtorno %in% ids_90 & 
-                                            todos_ids_do_transtorno %in% ids_95 & 
-                                            todos_ids_do_transtorno %in% ids_peq)]
-
-# 4. Cria uma descrição detalhada para cada indivíduo problemático
-if (length(ids_conflito) > 0) {
-  detalhes <- sapply(ids_conflito, function(id) {
-    faltas <- c()
-    if (!(id %in% ids_90))  faltas <- c(faltas, "P90")
-    if (!(id %in% ids_95))  faltas <- c(faltas, "P95")
-    if (!(id %in% ids_peq)) faltas <- c(faltas, "Pequena")
-    paste0(id, " (Falta em: ", paste(faltas, collapse = ", "), ")")
-  })
-  quem_e_diferente <- paste(detalhes, collapse = " | ")
-} else {
-  quem_e_diferente <- "Nenhum (Grupos Idênticos)"
-}
-
-# --- LÓGICA DE DECISÃO (IGUAL ANTERIOR) ---
-comp_90_95  <- isTRUE(all.equal(ids_90, ids_95))
-comp_90_peq <- isTRUE(all.equal(ids_90, ids_peq))
-comp_95_peq <- isTRUE(all.equal(ids_95, ids_peq))
-
-if (comp_90_95 & comp_90_peq) {
-  decisao <- "ÚNICO"; arquivos_reportar <- "P90 (vale para todos)"
-} else if (comp_90_95 & !comp_90_peq) {
-  decisao <- "DUPLO"; arquivos_reportar <- "P90 (vale para P95); Pequena"
-} else if (!comp_90_95 & comp_95_peq) {
-  decisao <- "DUPLO"; arquivos_reportar <- "P90; P95 (vale para Pequena)"
-} else if (!comp_90_95 & !comp_90_peq & !comp_95_peq) {
-  decisao <- "TRIPLO"; arquivos_reportar <- "P90; P95; Pequena"
-} else {
-  decisao <- "DUPLO (P90=Peq)"; arquivos_reportar <- "P90 (vale para Pequena); P95"
-}
-
-# --- ARMAZENANDO NA TABELA ---
-linha_decisao <- data.frame(
-  Transtorno = transtorno,
-  N_P90 = length(ids_90),
-  N_P95 = length(ids_95),
-  N_Pequena = length(ids_peq),
-  Decisao_Relatorio_Size_Conc = decisao,
-  Arquivos_para_Modelar = arquivos_reportar,
-  Individuos_Diferentes = quem_e_diferente  # NOVA COLUNA
-)
-tabela_decisao_modelagem <- rbind(tabela_decisao_modelagem, linha_decisao)
-write.csv(tabela_decisao_modelagem, "tabela_decisao_modelagem.csv", row.names = F, quote = F)
-#Infos adicionais de numeros de amostras, transtornos, etc
-
-##Outliers
-nanosight_outliers_ev_pequena <- anti_join(nanosight_plus_sampleinfo, nanosight_intersect_ev_pequena, by = "id_sample")
-nanosight_outliers_p95 <- anti_join(nanosight_plus_sampleinfo, nanosight_intersect_p90, by = "id_sample")
-nanosight_outliers_p90 <- anti_join(nanosight_plus_sampleinfo, nanosight_intersect_p95, by = "id_sample")
-print(transtorno)
-print("outliers: pequena, p90, p95")
-print(nanosight_outliers_ev_pequena)
-print(nanosight_outliers_p90)
-print(nanosight_outliers_p95)
-##Amostras sem pares
-linhas_sem_pares_intersect_ev_pequena <- !duplicated(nanosight_intersect_ev_pequena$subjectid) & !duplicated(nanosight_intersect_ev_pequena$subjectid, fromLast = TRUE)
-linhas_sem_pares_intersect_p90 <- !duplicated(nanosight_intersect_p90$subjectid) & !duplicated(nanosight_intersect_p90$subjectid, fromLast = TRUE)
-linhas_sem_pares_intersect_p95 <- !duplicated(nanosight_intersect_p95$subjectid) & !duplicated(nanosight_intersect_p95$subjectid, fromLast = TRUE)
-nanosight_sem_pares_intersect_ev_pequena <- nanosight_intersect_ev_pequena[linhas_sem_pares_intersect_ev_pequena, ] 
-nanosight_sem_pares_intersect_p90 <- nanosight_intersect_p90[linhas_sem_pares_intersect_p90, ] 
-nanosight_sem_pares_intersect_p95 <- nanosight_intersect_p95[linhas_sem_pares_intersect_p95, ] 
-print(transtorno)
-print("sem pares: pequena, p90, p95")
-print(nanosight_sem_pares_intersect_ev_pequena)
-print(nanosight_sem_pares_intersect_p90)
-print(nanosight_sem_pares_intersect_p95)
-
-##Amostras com pares
-nanosight_intersect_pares_ev_pequena <- anti_join (nanosight_intersect_ev_pequena, nanosight_sem_pares_intersect_ev_pequena, by = "id_sample")
-nanosight_intersect_pares_p90 <- anti_join (nanosight_intersect_p90, nanosight_sem_pares_intersect_p90, by = "id_sample")
-nanosight_intersect_pares_p95 <- anti_join (nanosight_intersect_p95, nanosight_sem_pares_intersect_p95, by = "id_sample")
-print(transtorno)
-print("pares: pequena, p90, p95")
-print(nanosight_intersect_pares_ev_pequena)
-print(nanosight_intersect_pares_p90)
-print(nanosight_intersect_pares_p95)
+  transtorno <- transtornos$transtorno
+  coluna_trajetoria <- transtornos$coluna_trajetoria
+  
+  nanosight_plus_sampleinfo$coluna_traj <- nanosight_plus_sampleinfo[[coluna_trajetoria]]
+  
+  nanosight_plus_sampleinfo_transt <- subset(nanosight_plus_sampleinfo, !is.na(coluna_traj)) 
+  nanosight_plus_sampleinfo_transt <- subset(nanosight_plus_sampleinfo_transt, coluna_traj != "None") 
+  
+  if(transtorno == "adhd_inc_control" || transtorno == "anx_inc_control") {
+    nanosight_plus_sampleinfo_transt <- subset(nanosight_plus_sampleinfo_transt, coluna_traj %in% c("Control","Incident")) 
+    
+  } else if (transtorno == "adhd_inc_control_remit" || transtorno == "anx_inc_control_remit") {
+    nanosight_plus_sampleinfo_transt <- subset(nanosight_plus_sampleinfo_transt, coluna_traj != "Persistent") 
+  }
+  
+  
+  #Retirando outliers (função remover_outliers, a mesma usada nas versões dil_1_100 e no_med)
+  datasets_principal <- remover_outliers(nanosight_plus_sampleinfo_transt)
+  nanosight_intersect_ev_pequena <- datasets_principal$ev_pequena
+  nanosight_intersect_p90 <- datasets_principal$p90
+  nanosight_intersect_p95 <- datasets_principal$p95
+  
+  write.csv(nanosight_intersect_ev_pequena, paste0(save_dir, "nanosight_intersect_ev_pequena_", transtorno, ".csv"), row.names = FALSE, quote = FALSE)
+  write.csv(nanosight_intersect_p90, paste0(save_dir, "nanosight_intersect_p90_", transtorno, ".csv"), row.names = FALSE, quote = FALSE)
+  write.csv(nanosight_intersect_p95, paste0(save_dir, "nanosight_intersect_p95_", transtorno, ".csv"), row.names = FALSE, quote = FALSE)
+  
+  # --- Versões de sensibilidade ---
+  # with_outliers: os mesmos indivíduos do transtorno, sem a remoção de outliers (um arquivo serve para EV pequena, P90 e P95)
+  write.csv(nanosight_plus_sampleinfo_transt, paste0(save_dir, "nanosight_plus_sampleinfo_", transtorno, ".csv"), row.names = FALSE)
+  # dil_1_100 e no_med: filtra os indivíduos do transtorno e recalcula os outliers dentro do subconjunto
+  versoes_filtradas <- list(
+    dil_1_100 = subset(nanosight_plus_sampleinfo_transt, diluicao == "1/100"), # só amostras com diluição 1/100
+    no_med = subset(nanosight_plus_sampleinfo_transt, !(as.character(subjectid) %in% as.character(medicados$subjectid))) # só quem não está na tabela de medicados
+  )
+  for (versao in names(versoes_filtradas)) {
+    datasets_versao <- remover_outliers(versoes_filtradas[[versao]])
+    for (nome_corte in names(datasets_versao)) {
+      write.csv(datasets_versao[[nome_corte]], paste0(save_dir, "nanosight_intersect_", nome_corte, "_", transtorno, "_", versao, ".csv"), row.names = FALSE, quote = FALSE)
+    }
+  }
+  
+  # --- Definir quais modelos serao rodados e quais sao redundantes ---
+  # 1. Coleta as IDs de cada grupo
+  ids_90  <- nanosight_intersect_p90$id_sample
+  ids_95  <- nanosight_intersect_p95$id_sample
+  ids_peq <- nanosight_intersect_ev_pequena$id_sample
+  
+  # 2. Une todas as IDs únicas que aparecem em qualquer um dos 3 arquivos
+  todos_ids_do_transtorno <- unique(c(ids_90, ids_95, ids_peq))
+  
+  # 3. Identifica quem NÃO está presente nos três simultaneamente
+  ids_conflito <- todos_ids_do_transtorno[!(todos_ids_do_transtorno %in% ids_90 & 
+                                              todos_ids_do_transtorno %in% ids_95 & 
+                                              todos_ids_do_transtorno %in% ids_peq)]
+  
+  # 4. Cria uma descrição detalhada para cada indivíduo problemático
+  if (length(ids_conflito) > 0) {
+    detalhes <- sapply(ids_conflito, function(id) {
+      faltas <- c()
+      if (!(id %in% ids_90))  faltas <- c(faltas, "P90")
+      if (!(id %in% ids_95))  faltas <- c(faltas, "P95")
+      if (!(id %in% ids_peq)) faltas <- c(faltas, "Pequena")
+      paste0(id, " (Falta em: ", paste(faltas, collapse = ", "), ")")
+    })
+    quem_e_diferente <- paste(detalhes, collapse = " | ")
+  } else {
+    quem_e_diferente <- "Nenhum (Grupos Idênticos)"
+  }
+  
+  # --- LÓGICA DE DECISÃO (IGUAL ANTERIOR) ---
+  comp_90_95  <- isTRUE(all.equal(ids_90, ids_95))
+  comp_90_peq <- isTRUE(all.equal(ids_90, ids_peq))
+  comp_95_peq <- isTRUE(all.equal(ids_95, ids_peq))
+  
+  if (comp_90_95 & comp_90_peq) {
+    decisao <- "ÚNICO"; arquivos_reportar <- "P90 (vale para todos)"
+  } else if (comp_90_95 & !comp_90_peq) {
+    decisao <- "DUPLO"; arquivos_reportar <- "P90 (vale para P95); Pequena"
+  } else if (!comp_90_95 & comp_95_peq) {
+    decisao <- "DUPLO"; arquivos_reportar <- "P90; P95 (vale para Pequena)"
+  } else if (!comp_90_95 & !comp_90_peq & !comp_95_peq) {
+    decisao <- "TRIPLO"; arquivos_reportar <- "P90; P95; Pequena"
+  } else {
+    decisao <- "DUPLO (P90=Peq)"; arquivos_reportar <- "P90 (vale para Pequena); P95"
+  }
+  
+  # --- ARMAZENANDO NA TABELA ---
+  linha_decisao <- data.frame(
+    Transtorno = transtorno,
+    N_P90 = length(ids_90),
+    N_P95 = length(ids_95),
+    N_Pequena = length(ids_peq),
+    Decisao_Relatorio_Size_Conc = decisao,
+    Arquivos_para_Modelar = arquivos_reportar,
+    Individuos_Diferentes = quem_e_diferente  # NOVA COLUNA
+  )
+  tabela_decisao_modelagem <- rbind(tabela_decisao_modelagem, linha_decisao)
+  write.csv(tabela_decisao_modelagem, "tabela_decisao_modelagem.csv", row.names = F, quote = F)
+  #Infos adicionais de numeros de amostras, transtornos, etc
+  
+  ##Outliers
+  nanosight_outliers_ev_pequena <- anti_join(nanosight_plus_sampleinfo, nanosight_intersect_ev_pequena, by = "id_sample")
+  nanosight_outliers_p95 <- anti_join(nanosight_plus_sampleinfo, nanosight_intersect_p90, by = "id_sample")
+  nanosight_outliers_p90 <- anti_join(nanosight_plus_sampleinfo, nanosight_intersect_p95, by = "id_sample")
+  print(transtorno)
+  print("outliers: pequena, p90, p95")
+  print(nanosight_outliers_ev_pequena)
+  print(nanosight_outliers_p90)
+  print(nanosight_outliers_p95)
+  ##Amostras sem pares
+  linhas_sem_pares_intersect_ev_pequena <- !duplicated(nanosight_intersect_ev_pequena$subjectid) & !duplicated(nanosight_intersect_ev_pequena$subjectid, fromLast = TRUE)
+  linhas_sem_pares_intersect_p90 <- !duplicated(nanosight_intersect_p90$subjectid) & !duplicated(nanosight_intersect_p90$subjectid, fromLast = TRUE)
+  linhas_sem_pares_intersect_p95 <- !duplicated(nanosight_intersect_p95$subjectid) & !duplicated(nanosight_intersect_p95$subjectid, fromLast = TRUE)
+  nanosight_sem_pares_intersect_ev_pequena <- nanosight_intersect_ev_pequena[linhas_sem_pares_intersect_ev_pequena, ] 
+  nanosight_sem_pares_intersect_p90 <- nanosight_intersect_p90[linhas_sem_pares_intersect_p90, ] 
+  nanosight_sem_pares_intersect_p95 <- nanosight_intersect_p95[linhas_sem_pares_intersect_p95, ] 
+  print(transtorno)
+  print("sem pares: pequena, p90, p95")
+  print(nanosight_sem_pares_intersect_ev_pequena)
+  print(nanosight_sem_pares_intersect_p90)
+  print(nanosight_sem_pares_intersect_p95)
+  
+  ##Amostras com pares
+  nanosight_intersect_pares_ev_pequena <- anti_join (nanosight_intersect_ev_pequena, nanosight_sem_pares_intersect_ev_pequena, by = "id_sample")
+  nanosight_intersect_pares_p90 <- anti_join (nanosight_intersect_p90, nanosight_sem_pares_intersect_p90, by = "id_sample")
+  nanosight_intersect_pares_p95 <- anti_join (nanosight_intersect_p95, nanosight_sem_pares_intersect_p95, by = "id_sample")
+  print(transtorno)
+  print("pares: pequena, p90, p95")
+  print(nanosight_intersect_pares_ev_pequena)
+  print(nanosight_intersect_pares_p90)
+  print(nanosight_intersect_pares_p95)
 }
 
 #Infos adicionais gerais (com outliers) de numeros de amostras, transtornos, etc
@@ -403,7 +424,7 @@ combinacoes_w1_frequencias <- variaveis_w1 %>%
   summarise(Frequencia = n(), .groups = "drop")
 ###w2
 variaveis_w2 <- nanosight_w2 %>% 
- select(dcany, dcmadep, dcanyanx, dcgena, dcanyhk, dcpsych, dcptsd)
+  select(dcany, dcmadep, dcanyanx, dcgena, dcanyhk, dcpsych, dcptsd)
 variaveis_w2_combinacao <- as.data.frame(rowSums(variaveis_w2 == "T"))
 combinacoes_w2_frequencias <- variaveis_w2 %>%
   group_by(across(everything())) %>%
