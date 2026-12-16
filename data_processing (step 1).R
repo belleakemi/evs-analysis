@@ -5,8 +5,8 @@ library(readr)
 library(broom)
 
 #Definir pasta de trabalho 
-setwd("C:/Users/lirie/belle/dados_raw")
-save_dir <- ("C:/Users/lirie/belle/")
+setwd("C:/Users/Belle/Documents/Belle - Nanosight/dados_raw")
+save_dir <- ("C:/Users/Belle/Documents/Belle - Nanosight/dados_raw/")
 arquivo_medicados <- "bhrc_treatment_subjectid_filtrada_wave_medication.csv" # tabela com a coluna subjectid dos indivíduos medicados (versão no_med)
 
 #Trazer tabelas de interesse para o R
@@ -85,6 +85,68 @@ remover_outliers <- function(df) {
        p90 = semi_join(sem_outliers_mode_concentracao, sem_outliers_p90, by = "id_sample"),
        p95 = semi_join(sem_outliers_mode_concentracao, sem_outliers_p95, by = "id_sample"))
 }
+# EXTRAÇÃO DOS PERCENTIS D10, D50 E D90
+extrair_percentis <- function(df) {
+  primeira_coluna <- as.character(df[[1]])
+  indice_d10 <- which(primeira_coluna == "D10")[1]
+  indice_d50 <- which(primeira_coluna == "D50")[1]
+  indice_d90 <- which(primeira_coluna == "D90")[1]
+  extrair_valor <- function(indice, coluna) {
+    if (length(indice) == 0 || is.na(indice)) {
+      return(NA_real_)
+    }
+    suppressWarnings(as.numeric(as.character(df[indice, coluna])))
+  }
+  data.frame(
+    D10_nm = extrair_valor(indice_d10, 5),
+    D10_SE = extrair_valor(indice_d10, 6),
+    D50_nm = extrair_valor(indice_d50, 5),
+    D50_SE = extrair_valor(indice_d50, 6),
+    D90_nm = extrair_valor(indice_d90, 5),
+    D90_SE = extrair_valor(indice_d90, 6)
+  )
+}
+# EXTRAÇÃO DE TEMPERATURA E VISCOSIDADE
+extrair_conditions <- function(df) {
+  # Corrige possíveis problemas de codificação UTF-8
+  primeira_coluna <- iconv(
+    as.character(df[[1]]),
+    from = "",
+    to = "UTF-8",
+    sub = ""
+  )
+  primeira_coluna <- trimws(primeira_coluna)
+  indice_temp <- which(primeira_coluna == "Temperature/C")[1]
+  indice_visc <- which(primeira_coluna == "Viscosity/cP")[1]
+  extrair_leituras <- function(indice) {
+    if (length(indice) == 0 || is.na(indice)) {
+      return(numeric(0))
+    }
+    valores <- suppressWarnings(
+      as.numeric(as.character(unlist(
+        df[indice, -1],
+        use.names = FALSE
+      )))
+    )
+    valores <- valores[!is.na(valores)]
+    return(valores)
+  }
+  temperatura <- extrair_leituras(indice_temp)
+  viscosidade <- extrair_leituras(indice_visc)
+  data.frame(
+    Temperatura_media = if(length(temperatura) > 0)
+      mean(temperatura) else NA_real_,
+    Temperatura_DP_tecnico = if(length(temperatura) > 1)
+      sd(temperatura) else NA_real_,
+    Viscosidade_media = if(length(viscosidade) > 0)
+      mean(viscosidade) else NA_real_,
+    Viscosidade_DP_tecnico = if(length(viscosidade) > 1)
+      sd(viscosidade) else NA_real_,
+    N_leituras_temperatura = length(temperatura),
+    N_leituras_viscosidade = length(viscosidade)
+  )
+}
+
 #Extrair dados de interesse de ExpSum
 ##Para ter o dado do ID
 isolar_exp_sum2 <- gsub (" W1", "_w1", isolar_exp_sum)
@@ -94,6 +156,21 @@ id_sample <- extract_standardized_id(id_sample) #padroniza as ids para como o in
 duplicados_indices <- duplicated(id_sample, fromLast = TRUE)
 id_sample <- id_sample[!duplicados_indices]
 importar_exp_sum <- importar_exp_sum[!duplicados_indices]
+
+# EXTRAIR D10, D50, D90, TEMPERATURA E VISCOSIDADE
+valores_d10_d50_d90 <- bind_rows(
+  lapply(importar_exp_sum, extrair_percentis)
+)
+valores_conditions <- bind_rows(
+  lapply(importar_exp_sum, extrair_conditions)
+)
+# Conferir se a extração ocorreu corretamente
+head(valores_d10_d50_d90)
+head(valores_conditions)
+# Conferir número de leituras técnicas
+table(valores_conditions$N_leituras_temperatura)
+table(valores_conditions$N_leituras_viscosidade)
+
 ##Para ter o dado do quanto diluiu (assumindo que está no campo diluent, e não dilution factor, como a Jess fez)
 diluicao <- as.data.frame(sapply(importar_exp_sum, index_lapply_sapply, 11, 2)) #se estiver no campo diluent (dados Jessica)
 diluicao[diluicao == "" | is.na(diluicao)] <- deparse(quote(1/100)) #se nao estiver em campo nenhum e n tiver precisado diluir mais (dados padrao Belle)
@@ -172,7 +249,21 @@ batch_nan <- batch_nan %>%
     TRUE ~ as.character(batch_nan)  # Manter os outros números como estão
   )) #Jess, Belle e ICESP
 #Juntando todos os dados obtidos do nanosight em uma tabela
-tabela_tudo_nanosight <- data.frame(id_sample, concentracao_average, diluicao, concentracao_real, tamanho_mean_mode, EV_pequenas_porcentagem, p90_porcentagem, p95_porcentagem, batch_nan)
+
+# Juntando todos os dados obtidos do Nanosight em uma tabela
+tabela_tudo_nanosight <- data.frame(
+  id_sample,
+  concentracao_average,
+  diluicao,
+  concentracao_real,
+  tamanho_mean_mode,
+  EV_pequenas_porcentagem,
+  p90_porcentagem,
+  p95_porcentagem,
+  batch_nan,
+  valores_d10_d50_d90,
+  valores_conditions
+)
 colnames(tabela_tudo_nanosight)[3] <- "diluicao"
 duplicatas <- duplicated(tabela_tudo_nanosight[, c("id_sample")], fromLast = TRUE) #a 2a leitura é a correta
 nanosight_sem_duplicatas <- subset(tabela_tudo_nanosight, !duplicatas)
@@ -395,6 +486,93 @@ for (transtornos in transtorno_traj) {
   print(nanosight_intersect_pares_p95)
 }
 
+# TABELAS FINAIS: D10, D50, D90, TEMPERATURA E VISCOSIDADE SOMENTE PARA AS AMOSTRAS DA ANÁLISE DE DEPRESSÃO
+# Selecionar amostras pertencentes à análise de depressão
+nanosight_plus_sampleinfo_dep <- nanosight_plus_sampleinfo %>%
+  filter(
+    !is.na(grupo_analise_dep),
+    grupo_analise_dep != "None"
+  )
+# TABELA 1: VALORES INDIVIDUAIS POR AMOSTRA
+tabela_nanosight_dep_individual <- nanosight_plus_sampleinfo_dep %>%
+  select(
+    id_sample,
+    subjectid,
+    wave,
+    grupo_analise_dep,
+    # Percentis de tamanho
+    D10_nm,
+    D10_SE,
+    D50_nm,
+    D50_SE,
+    D90_nm,
+    D90_SE,
+    # Temperatura
+    Temperatura_media,
+    Temperatura_DP_tecnico,
+    N_leituras_temperatura,
+    # Viscosidade
+    Viscosidade_media,
+    Viscosidade_DP_tecnico,
+    N_leituras_viscosidade
+  ) %>%
+  arrange(subjectid, wave)
+# Salvar tabela individual
+write.csv(
+  tabela_nanosight_dep_individual,
+  file.path(save_dir, "nanosight_dep_D10_D50_D90_temperature_viscosity_individual.csv"),
+  row.names = FALSE,
+  quote = FALSE
+)
+# TABELA 2: ESTATÍSTICA DESCRITIVA ENTRE AS AMOSTRAS
+parametros_descritivos <- c(
+  "D10_nm",
+  "D50_nm",
+  "D90_nm",
+  "Temperatura_media",
+  "Viscosidade_media"
+)
+resumo_nanosight_dep <- tabela_nanosight_dep_individual %>%
+  select(all_of(parametros_descritivos)) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Parametro",
+    values_to = "Valor"
+  ) %>%
+  filter(!is.na(Valor)) %>%
+  group_by(Parametro) %>%
+  summarise(
+    N = n(),
+    Mean = mean(Valor),
+    SD = sd(Valor),
+    Median = median(Valor),
+    Q1 = quantile(Valor, 0.25),
+    Q3 = quantile(Valor, 0.75),
+    Min = min(Valor),
+    Max = max(Valor),
+    IQR = IQR(Valor),
+    .groups = "drop"
+  )
+# Salvar tabela descritiva
+write.csv(
+  resumo_nanosight_dep,
+  file.path(save_dir, "nanosight_dep_D10_D50_D90_temperature_viscosity_summary.csv"),
+  row.names = FALSE,
+  quote = FALSE
+)
+# CONFERÊNCIA DOS RESULTADOS
+cat("\n============================================\n")
+cat("TABELAS FINAIS - NANOSIGHT / DEPRESSÃO\n")
+cat("============================================\n")
+cat("\nNúmero de amostras:", nrow(tabela_nanosight_dep_individual), "\n")
+cat("\nTabela individual:\n")
+print(head(tabela_nanosight_dep_individual))
+cat("\nTabela descritiva:\n")
+print(resumo_nanosight_dep)
+cat("\nArquivos salvos em:\n", save_dir, "\n")
+
+
+
 #Infos adicionais gerais (com outliers) de numeros de amostras, transtornos, etc
 
 ##Tabela só com w1 e só w2
@@ -407,8 +585,8 @@ sem_correspondencia <- anti_join(nanosight_sem_duplicatas, sample_information, b
 
 
 ##Amostras sem pares
-linhas_sem_pares <- !duplicated(nanosight_plus_sampleinfo$subjectid) & !duplicated(nanosight_plus_sampleinfo$subjectid, fromLast = TRUE)
-nanosight_sem_pares <- nanosight_plus_sampleinfo[linhas_sem_pares, ] #perde 7
+linhas_sem_pares_plus_sampleinfo_dep <- !duplicated(nanosight_plus_sampleinfo_dep$subjectid) & !duplicated(nanosight_plus_sampleinfo_dep$subjectid, fromLast = TRUE)
+nanosight_plus_sampleinfo_dep_sem_pares <- nanosight_plus_sampleinfo_dep[linhas_sem_pares_plus_sampleinfo_dep, ]
 
 ##Amostras com pares
 nanosight_plus_sampleinfo_pares <- anti_join(nanosight_plus_sampleinfo, nanosight_sem_pares, by = "id_sample")
@@ -429,3 +607,4 @@ variaveis_w2_combinacao <- as.data.frame(rowSums(variaveis_w2 == "T"))
 combinacoes_w2_frequencias <- variaveis_w2 %>%
   group_by(across(everything())) %>%
   summarise(Frequencia = n(), .groups = "drop")
+
